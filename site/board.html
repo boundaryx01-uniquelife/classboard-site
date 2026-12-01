@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>모둠 활동 보드 · 전자칠판</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <p class="app">모둠 활동 보드 <span class="conn" id="conn" data-on="false"><i></i><span>서버 주소 필요</span></span></p>
+  <div class="tools" id="tools"></div>
+</header>
+<div class="wrap">
+  <section class="setup" id="diag" hidden role="alert" style="margin-bottom:14px;border-color:var(--help)"></section>
+  <section class="setup" id="setup" hidden aria-labelledby="setup-t">
+    <h2 id="setup-t">수업 준비</h2>
+    <p class="err" id="f-err" hidden></p>
+    <div class="fld"><label for="f-srv">서버 주소</label><input type="text" id="f-srv" placeholder="예: 141-164-1-2.sslip.io" autocomplete="off"><small>Vultr 설치가 끝날 때 화면에 나온 주소를 넣어 주세요. 한 번 넣으면 이 기기에 기억됩니다.</small></div>
+    <details class="fld"><summary class="plab" style="cursor:pointer;min-height:32px">서버가 아직 없나요? Vultr 설치 명령 보기</summary>
+      <p class="muted" style="margin:6px 0">Vultr 서버 콘솔(또는 SSH)에 아래 한 줄을 붙여 넣고 실행하세요. 끝나면 화면에 나온 주소를 위 칸에 넣으면 됩니다.</p>
+      <textarea id="f-cmd" rows="3" readonly style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px"></textarea>
+      <div class="btns"><button class="tb" id="f-copy" type="button">명령 복사</button></div>
+    </details>
+    <div class="row">
+      <div class="fld"><label for="f-n">모둠 수</label><input type="number" id="f-n" min="2" max="10"></div>
+      <div class="fld"><label for="f-names">모둠 이름 (선택)</label><input type="text" id="f-names" placeholder="쉼표로 구분: 해바라기, 은하수, …"></div>
+      <div class="fld"><label for="f-dur">활동 시간 (분)</label><input type="number" id="f-dur" min="1" max="120"></div>
+    </div>
+    <div class="fld"><label for="f-task">모둠 과제</label><input type="text" id="f-task" maxlength="120"></div>
+    <div class="fld"><label for="f-topic">찬반 토론 주제</label><input type="text" id="f-topic" maxlength="160"></div>
+    <div class="row">
+      <div class="fld"><label for="f-quiz">퀴즈 문제</label><textarea id="f-quiz" rows="12"></textarea><small>첫 줄은 문제, 아래 줄은 보기입니다. 정답 앞에는 *, 나머지 앞에는 - 를 붙이고, 문제 사이는 한 줄 띄웁니다.</small></div>
+      <div class="fld"><label for="f-mats">보낼 자료</label><textarea id="f-mats" rows="12"></textarea><small>한 줄에 하나씩. 링크가 있으면 "제목 | https://…" 로 적습니다.</small></div>
+    </div>
+    <p class="muted" id="f-sum"></p>
+    <div class="btns">
+      <button class="tb pri" id="f-new">새 수업 시작</button>
+      <button class="tb" id="f-apply" hidden>지금 수업에 적용</button>
+      <button class="tb" id="f-cancel" hidden>닫기</button>
+    </div>
+  </section>
+  <p class="muted" id="wait" hidden>수업에 다시 연결하는 중입니다…</p>
+  <section class="board" id="board" hidden aria-label="전자칠판 화면"></section>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="ov" id="ov" hidden><div class="ovb" id="ovb" role="dialog" aria-modal="true" aria-labelledby="ovt"><div id="ovc"></div><button class="bb" data-act="close">닫기</button></div></div>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="qrcode.js"></script>
+<script>
+{
+const { esc, fmt, COL } = CB;
+const $ = s => document.querySelector(s);
+const MODES = [['task', '모둠 과제'], ['debate', '찬반 토론'], ['quiz', '퀴즈 게임']];
+const LBL = { run: ['›', '진행 중'], done: ['✓', '완료'], time: ['+', '시간 요청'], help: ['?', '자료 요청'], late: ['!', '시간 종료'] };
+const DEF = {
+  n: 6, names: '', dur: 15,
+  task: '우리 반 AI 사용 규칙 5가지 만들기',
+  topic: '학교 과제에 생성형 AI 사용을 허용해야 한다',
+  quiz: `AI가 쓴 문장을 과제에 넣을 때 가장 먼저 할 일은?
+* AI를 썼다고 밝히고 내용을 확인한다
+- 그대로 붙여 넣는다
+- 맞춤법만 고친다
+- 친구 과제에도 복사해 준다
+
+생성형 AI의 ‘환각’에 해당하는 것은?
+- 응답 속도가 느려지는 것
+* 없는 사실을 그럴듯하게 지어내는 것
+- 그림 해상도가 낮아지는 것
+- 로그인이 풀리는 것
+
+AI 챗봇에 넣어도 괜찮은 정보는?
+- 친구의 전화번호
+- 우리 집 주소
+* 수업 주제와 질문 내용
+- 내 계정 비밀번호`,
+  mats: `힌트 카드: 규칙을 고를 때 던질 질문 3개
+예시 결과물: 다른 반 규칙표 한 장
+발표 체크리스트 (1분 발표용)`
+};
+let form = Object.assign({}, DEF, CB.get('cb_form') || {});
+let srv = CB.server(), room = CB.get('cb_room'), st = null, recv = 0, files = {}, on = false, c = null, pending = null;
+let showSetup = !room, err = '', sound = CB.get('cb_sound') === true, lastReq = 0, pickT = null, endAsk = false;
+
+const parseQuiz = t => String(t).split(/\n\s*\n/).map(b => {
+  const L = b.split('\n').map(s => s.trim()).filter(Boolean);
+  if (L.length < 3) return null;
+  const o = []; let a = 0;
+  for (const l of L.slice(1)) { const m = l.match(/^([*\-•]|\d+[.)])\s*(.+)$/); if (m) { if (m[1] === '*') a = o.length; o.push(m[2]); } }
+  return o.length >= 2 ? { q: L[0], o: o.slice(0, 5), a: Math.min(a, o.length - 1) } : null;
+}).filter(Boolean);
+const parseMats = t => String(t).split('\n').map(l => l.trim()).filter(Boolean).map(l => { const [title, url] = l.split('|').map(s => s.trim()); return { title, url: url || '' }; });
+const toCfg = f => {
+  const n = Math.min(10, Math.max(2, Math.round(+f.n) || 6));
+  const names = String(f.names).split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
+  return { task: f.task, dur: Math.round((+f.dur || 15) * 60), topic: f.topic, quiz: parseQuiz(f.quiz), mats: parseMats(f.mats), groups: Array.from({ length: n }, (_, i) => names[i] || `${i + 1}모둠`) };
+};
+
+const elS = () => st ? Math.floor((st.el + (st.run ? performance.now() - recv : 0)) / 1000) : 0;
+const rem = g => st.dur + g.x - elS();
+const ago = t => { const d = elS() - t; return d < 10 ? '방금' : d < 60 ? d + '초 전' : Math.floor(d / 60) + '분 전'; };
+const statusOf = g => g.done != null ? 'done' : g.req ? (g.req.t === 'time' ? 'time' : 'help') : (rem(g) <= 0 ? 'late' : 'run');
+const send = o => c && c.send(o);
+const act = (a, extra) => send(Object.assign({ t: 'act', a }, extra));
+
+function connect() {
+  if (c) c.stop();
+  c = null; on = false;
+  if (!srv) { status(false); return; }
+  c = CB.conn(srv, {
+    status, msg: onMsg,
+    hello: () => { if (pending) { c.send(pending); pending = null; } else if (room) c.send({ t: 'teacher', code: room.code, key: room.key }); }
+  });
+}
+let fails = 0, diagKind = '', probing = false;
+function status(o, code) {
+  on = o;
+  const el = $('#conn'); el.dataset.on = o;
+  el.querySelector('span').textContent = !srv ? '서버 주소 필요' : o ? '서버 연결됨' : '서버에 연결하는 중…';
+  if (o) { fails = 0; diagKind = ''; showDiag(); return; }
+  if (!srv || code === undefined) return;
+  fails++;
+  if (code === 1008) { diagKind = 'origin'; showDiag(); return; }
+  if (fails >= 2 && !probing) {
+    probing = true;
+    CB.probe(srv).then(ok => { probing = false; if (!on) { diagKind = ok ? 'nows' : 'unreach'; showDiag(); } });
+  }
+}
+function showDiag() {
+  const d = $('#diag');
+  if (!diagKind || on) { d.hidden = true; return; }
+  const host = CB.host(srv), cmd = t => `<textarea rows="2" readonly style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px">${esc(t)}</textarea>`;
+  const svc = '/etc/systemd/system/classboard.service';
+  d.innerHTML = diagKind === 'origin'
+    ? `<h2>이 화면 주소가 서버에 등록된 주소와 달라요</h2><p>지금 주소 <b>${esc(location.origin)}</b> 를 서버가 모릅니다. Vultr 콘솔에서 아래 명령을 실행하면 이 주소가 등록됩니다.</p>${cmd(`sudo sed -i 's#^Environment=ALLOWED_ORIGINS=.*#Environment=ALLOWED_ORIGINS=${location.origin}#' ${svc} && sudo systemctl daemon-reload && sudo systemctl restart classboard`)}`
+    : diagKind === 'unreach'
+    ? `<h2>https://${esc(host)} 에 접속할 수 없어요</h2><p>주소 오타, https 인증서 발급 실패, Vultr 방화벽(80·443 허용) 중 하나일 가능성이 큽니다. 새 탭에서 <a href="https://${esc(host)}/health" target="_blank" rel="noopener">https://${esc(host)}/health</a> 를 열어 'ok'가 보이는지 확인하고, 안 되면 Vultr 콘솔에서 아래 명령 결과를 Claude에게 알려 주세요.</p>${cmd('systemctl is-active classboard; curl -s localhost:8787/health; echo; tail -15 /tmp/classboard-certbot.log')}`
+    : `<h2>서버는 응답하지만 실시간 연결이 막혀요</h2><p>웹서버(nginx·Apache)의 WebSocket 전달 설정 문제이거나, 서버가 이전 버전일 수 있어요. Vultr 콘솔에서 아래 명령 결과를 Claude에게 알려 주세요.</p>${cmd('journalctl -u classboard -n 5 --no-pager; ls /etc/nginx/sites-enabled /etc/apache2/sites-enabled 2>/dev/null')}`;
+  d.hidden = false;
+}
+let ac = null;
+function beep() {
+  try {
+    ac = ac || new AudioContext();
+    const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+    o.frequency.value = 880; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.18, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .35);
+    o.connect(g).connect(ac.destination); o.start(); o.stop(t + .4);
+  } catch { /* 소리 불가 */ }
+}
+function chime() {
+  try {
+    ac = ac || new AudioContext();
+    [[660, 0], [990, .16]].forEach(([f, d]) => {
+      const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + d;
+      o.frequency.value = f; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.2, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .45);
+      o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .5);
+    });
+  } catch { /* 소리 불가 */ }
+}
+function toastDone(i, g) {
+  const box = $('#toasts'), rank = st.g.filter(x => x.done != null && x.done <= g.done).length;
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<i class="tk">✓</i><div><b><i class="dot" style="--c:${COL[i % COL.length]}"></i>${esc(g.n)} 끝났어요!</b><span>${rank}번째 완료 · 시작 후 ${fmt(g.done)}</span></div><button class="bb" type="button">닫기</button>`;
+  box.prepend(el);
+  const t = setTimeout(() => el.remove(), 7000);
+  el.querySelector('button').addEventListener('click', () => { clearTimeout(t); el.remove(); });
+  while (box.children.length > 4) box.lastElementChild.remove();
+  if (sound) chime();
+}
+function onMsg(m) {
+  if (m.t === 'created') { room = { code: m.code, key: m.key }; CB.set('cb_room', room); showSetup = false; err = ''; files = {}; }
+  else if (m.t === 'state') {
+    const prev = st;
+    st = m; recv = performance.now();
+    if (prev && prev.code === m.code) m.g.forEach((g, i) => { const p = prev.g[i]; if (p && p.done == null && g.done != null) toastDone(i, g); });
+    const n = st.g.filter(g => g.req && g.done == null).length;
+    if (n > lastReq && sound) beep();
+    lastReq = n;
+  }
+  else if (m.t === 'file') files[m.g] = { name: m.name, data: m.data };
+  else if (m.t === 'error') {
+    if (m.e === 'room') { room = null; CB.set('cb_room', null); st = null; files = {}; showSetup = true; err = '이전 수업을 찾을 수 없어요(서버가 다시 시작되었을 수 있어요). 새 수업을 시작해 주세요.'; }
+    else if (m.e === 'full') err = '서버에 열린 수업이 너무 많아요. 잠시 뒤 다시 시도해 주세요.';
+  }
+  else if (m.t === 'closed') { room = null; CB.set('cb_room', null); st = null; files = {}; showSetup = true; err = m.why === 'idle' ? '오래 쓰지 않아 수업이 닫혔어요.' : ''; }
+  draw();
+}
+
+function card(g, i, order) {
+  const s = statusOf(g), [ic, lb] = LBL[s];
+  let rq = '';
+  if (g.req && g.done == null) rq = g.req.t === 'time'
+    ? `<div class="rq"><span>추가 ${g.req.m}분 요청 · ${ago(g.req.at)}</span><span class="rb"><button class="bb hot" data-act="ok" data-g="${i}">승인</button><button class="bb" data-act="no" data-g="${i}">이 시간에 마무리</button></span></div>`
+    : `<div class="rq"><span>자료 요청 · ${ago(g.req.at)}</span><span class="rb"><button class="bb hot" data-act="mat" data-g="${i}">자료 보내기</button></span></div>`;
+  const meta = g.done != null ? `${fmt(g.done)}에 완료 · <b>${order.indexOf(i) + 1}번째</b>` : `남은 시간 <b data-rem="${i}">${fmt(rem(g))}</b>`;
+  const ping = g.ping ? `<p class="note">${g.ping === 'asked' ? '상태 확인 보냄 · 응답 기다리는 중' : '확인 응답: <b>' + esc(g.ping) + '</b>'}</p>` : '';
+  const f = files[i];
+  const file = g.file ? `<button class="thumb" data-act="big" data-g="${i}">${f ? `<img src="${esc(f.data)}" alt="">` : ''}<span>결과물: ${esc(g.file.n)}</span></button>` : '';
+  return `<article class="g" id="g${i}" data-s="${s}" style="--c:${COL[i % COL.length]}">
+  <div class="gh"><span class="nm"><i class="dot"></i>${esc(g.n)}</span><span class="chip">${ic} ${lb}</span></div>
+  <div class="pr"><div class="bar"><i style="width:${g.p}%"></i></div><b>${g.p}%</b></div>
+  <p class="meta">${meta}${g.x ? ` <span class="ext">+${g.x / 60}분</span>` : ''}${g.online ? '' : ' · <span class="off">패드 연결 안 됨</span>'}</p>
+  ${rq}${ping}${file}
+  <div class="acts"><button class="bb" data-act="mat" data-g="${i}">자료</button><button class="bb" data-act="ping" data-g="${i}"${g.ping === 'asked' || g.done != null || !g.online ? ' disabled' : ''}>상태 확인</button></div></article>`;
+}
+function cols(n) {
+  const w = innerWidth, max = w < 480 ? 1 : w < 760 ? 2 : w < 1200 ? 3 : 5;
+  const ideal = n <= 4 ? n : n <= 6 ? 3 : n <= 8 ? 4 : 5;
+  return Math.min(max, ideal);
+}
+function taskB() {
+  const idx = st.g.map((g, i) => i);
+  const order = idx.filter(i => st.g[i].done != null).sort((a, b) => st.g[a].done - st.g[b].done);
+  const q = idx.filter(i => st.g[i].req && st.g[i].done == null).sort((a, b) => st.g[a].req.at - st.g[b].req.at);
+  const avg = Math.round(st.g.reduce((s, g) => s + g.p, 0) / st.g.length);
+  const ext = st.g.reduce((s, g) => s + g.x, 0) / 60;
+  return `<div class="queue"><span class="ql">요청 순서</span>${q.length ? q.map((i, k) => { const g = st.g[i]; return `<button class="qc" data-act="flash" data-g="${i}" data-s="${g.req.t}">${k + 1}. ${esc(g.n)} · ${g.req.t === 'time' ? '+' + g.req.m + '분' : '자료'} · ${ago(g.req.at)}</button>`; }).join('') : '<span class="qe">기다리는 요청 없음</span>'}</div>
+  <div class="grid" style="--cols:${cols(st.g.length)}">${st.g.map((g, i) => card(g, i, order)).join('')}</div>
+  <p class="sum">완료 <b>${order.length}/${st.g.length}</b> · 평균 진행률 <b>${avg}%</b> · 연장 합계 <b>+${ext}분</b></p>`;
+}
+function debB() {
+  const G = st.g.map((g, i) => ({ ...g, c: COL[i % COL.length] }));
+  const pro = G.filter(g => g.st === '찬성'), con = G.filter(g => g.st === '반대'), un = G.filter(g => !g.st);
+  const w = a => a.length / G.length * 100;
+  const item = g => `<li><b><i class="dot" style="--c:${g.c}"></i>${esc(g.n)}</b><span>${g.why ? esc(g.why) : '근거 쓰는 중'}</span>${g.sw ? `<em>입장 바꿈 ${g.sw}회</em>` : ''}</li>`;
+  const list = a => a.length ? a.map(item).join('') : '<li class="qe">아직 없음</li>';
+  return `<div class="split" role="img" aria-label="찬성 ${pro.length}모둠, 미정 ${un.length}모둠, 반대 ${con.length}모둠"><i class="pro" style="width:${w(pro)}%"></i><i class="un" style="width:${w(un)}%"></i><i class="con" style="width:${w(con)}%"></i></div>
+  <div class="splitl"><span>찬성 <b>${pro.length}</b> 모둠</span><span>미정 ${un.length}</span><span>반대 <b>${con.length}</b> 모둠</span></div>
+  <div class="cols"><section class="col"><h3>찬성 근거</h3><ul>${list(pro)}</ul></section><section class="col"><h3>반대 근거</h3><ul>${list(con)}</ul></section></div>
+  <p class="sum">${st.vote ? '투표 열림' : '투표 마감됨'}${un.length ? ' · 아직 정하지 않은 모둠: ' + un.map(g => esc(g.n)).join(', ') : ''}</p>`;
+}
+function quizB() {
+  const q = st.cfg.quiz[st.qi], cnt = j => st.g.filter(g => g.ans === j).length, top = Math.max(10, ...st.g.map(g => g.sc));
+  const G = st.g.map((g, i) => ({ ...g, c: COL[i % COL.length] }));
+  return `<p class="qn">문제 ${st.qi + 1} / ${st.qn} · 제출 ${st.g.filter(g => g.ans != null).length}/${st.g.length}</p><h2 class="q">${esc(q.q)}</h2>
+  <div class="opts">${q.o.map((o, j) => `<div class="opt${st.rev && j === q.a ? ' ok' : ''}"><b>${'ABCDE'[j]}</b><span>${esc(o)}</span>${st.rev ? `<em>${cnt(j)}모둠</em>` : ''}</div>`).join('')}</div>
+  <div class="ansrow">${G.map(g => { const s = g.ans == null ? '대기' : st.rev ? (g.ans === q.a ? '정답' : '오답') : '제출'; return `<span class="ac" data-v="${s}"><i class="dot" style="--c:${g.c}"></i>${esc(g.n)} ${s}</span>`; }).join('')}</div>
+  <div><h3 class="lh">점수</h3><div class="lead">${[...G].sort((a, b) => b.sc - a.sc).map(g => `<div class="lr"><span>${esc(g.n)}</span><div class="bar"><i style="width:${g.sc / top * 100}%;background:${g.c}"></i></div><b>${g.sc}</b></div>`).join('')}</div></div>`;
+}
+function renderBoard() {
+  const extra = st.mode === 'debate' ? `<button class="bb hot" data-act="vote">${st.vote ? '투표 마감' : '투표 다시 열기'}</button>`
+    : st.mode === 'quiz' ? `<button class="bb hot" data-act="reveal"${st.rev ? ' disabled' : ''}>정답 공개</button><button class="bb" data-act="next">다음 문제</button>`
+    : `<button class="bb" data-act="matall">전체에 자료</button>`;
+  const title = st.mode === 'task' ? st.task : st.mode === 'debate' ? st.topic : '모둠 퀴즈 게임';
+  $('#board').innerHTML = `<nav class="modes" aria-label="활동 종류">${MODES.map(([k, l]) => `<button class="bb" data-act="mode" data-v="${k}" aria-pressed="${st.mode === k}">${l}</button>`).join('')}</nav>
+  <div class="bh"><h1>${esc(title)}</h1><div class="clock"><b id="gtime">${fmt(st.dur - elS())}</b><span>${st.run ? '남은 시간' : elS() === 0 ? '시작 전' : '일시정지'}</span></div></div>
+  <div class="ctl"><button class="bb${st.run ? '' : ' hot'}" data-act="run">${st.run ? '일시정지' : elS() === 0 ? '활동 시작' : '다시 시작'}</button><button class="bb" data-act="plus">전체 +1분</button><button class="bb" data-act="reset">처음부터</button>${extra}</div>
+  ${st.mode === 'task' ? taskB() : st.mode === 'debate' ? debB() : quizB()}`;
+}
+function renderTools() {
+  const t = $('#tools');
+  if (!st || showSetup) { t.innerHTML = room && !showSetup ? '' : ''; return; }
+  const online = st.g.filter(g => g.online).length;
+  t.innerHTML = `<span class="code">방 코드 <b>${esc(st.code)}</b></span><span class="muted">패드 ${online}/${st.g.length}</span>
+  <button class="tb pri" data-act="qr">학생 입장 QR</button><button class="tb" data-act="setup">수업 준비</button>
+  <button class="tb" data-act="sound" aria-pressed="${sound}">알림음 ${sound ? '켜짐' : '꺼짐'}</button><button class="tb" data-act="full">전체 화면</button><button class="tb" data-act="end">수업 끝내기</button>`;
+}
+function render() {
+  const setupOpen = showSetup || !room;
+  $('#setup').hidden = !setupOpen;
+  $('#wait').hidden = setupOpen || !!st;
+  $('#board').hidden = setupOpen || !st;
+  $('#f-apply').hidden = $('#f-cancel').hidden = !room;
+  const e = $('#f-err'); e.hidden = !err; e.textContent = err;
+  renderTools();
+  if (!setupOpen && st) renderBoard();
+}
+const draw = CB.guard(render);
+
+function fillForm() {
+  $('#f-srv').value = CB.host(srv);
+  $('#f-n').value = form.n; $('#f-names').value = form.names; $('#f-dur').value = form.dur;
+  $('#f-task').value = form.task; $('#f-topic').value = form.topic; $('#f-quiz').value = form.quiz; $('#f-mats').value = form.mats;
+  summary();
+}
+function readForm() {
+  return { n: $('#f-n').value, names: $('#f-names').value, dur: $('#f-dur').value, task: $('#f-task').value, topic: $('#f-topic').value, quiz: $('#f-quiz').value, mats: $('#f-mats').value };
+}
+function summary() {
+  const q = parseQuiz($('#f-quiz').value).length, m = parseMats($('#f-mats').value).length;
+  $('#f-sum').textContent = `퀴즈 ${q}문제, 보낼 자료 ${m}개를 읽었어요.` + (q ? '' : ' 퀴즈 형식을 확인해 주세요(문제가 없으면 예시 문제가 들어갑니다).');
+}
+function useServer() {
+  const v = CB.norm($('#f-srv').value);
+  if (!v) { err = '서버 주소를 넣어 주세요.'; render(); return false; }
+  if (v !== srv) { srv = v; CB.setServer(v); connect(); }
+  return true;
+}
+const origin = location.origin;
+$('#f-cmd').value = `curl -fsSL ${origin}/server/install.sh | sudo CLASSBOARD_SITE=${origin} bash`;
+$('#f-copy').addEventListener('click', async () => { const b = $('#f-copy'); try { await navigator.clipboard.writeText($('#f-cmd').value); b.textContent = '복사했어요'; } catch { $('#f-cmd').select(); b.textContent = '선택됨 · Ctrl+C'; } setTimeout(() => { b.textContent = '명령 복사'; }, 2500); });
+$('#f-quiz').addEventListener('input', summary);
+$('#f-mats').addEventListener('input', summary);
+$('#f-new').addEventListener('click', () => {
+  form = readForm(); CB.set('cb_form', form); err = '';
+  if (!useServer()) return;
+  const msg = { t: 'create', cfg: toCfg(form) };
+  if (on) c.send(msg); else { pending = msg; err = '서버에 연결되면 바로 수업이 만들어집니다…'; render(); }
+});
+$('#f-apply').addEventListener('click', () => {
+  form = readForm(); CB.set('cb_form', form); err = '';
+  if (!useServer()) return;
+  act('cfg', { cfg: toCfg(form) }); showSetup = false; render();
+});
+$('#f-cancel').addEventListener('click', () => { showSetup = false; err = ''; render(); });
+
+const ov = $('#ov');
+function openOv(html, wide) { $('#ovc').innerHTML = html; $('#ovb').classList.toggle('wide2', !!wide); ov.hidden = false; ov.querySelector('button').focus(); }
+function closeOv() { ov.hidden = true; endAsk = false; }
+function openPick(t) {
+  pickT = t;
+  const mats = st.cfg.mats;
+  openOv(`<h3 id="ovt">${t === 'all' ? '모든 모둠' : esc(st.g[t].n)}에 자료 보내기</h3>
+  ${mats.length ? `<div class="mats">${mats.map((m, k) => `<button class="matb" data-act="give" data-v="${k}">${esc(m.title)}${m.url ? ' · 링크' : ''}</button>`).join('')}</div>` : '<p class="qe">준비한 자료가 없어요. 아래에 바로 적어 보낼 수 있어요.</p>'}
+  <div class="fld"><label for="c-text" style="color:var(--chalk2)">직접 적어 보내기</label><input type="text" id="c-text" maxlength="200" placeholder="예: 3번 규칙을 더 구체적으로 써 볼까요?"></div>
+  <div class="fld"><label for="c-url" style="color:var(--chalk2)">링크 (선택)</label><input type="url" id="c-url" placeholder="https://"></div>
+  <button class="bb hot" data-act="givec">보내기</button>`);
+}
+function joinUrl(code) {
+  const base = new URL('./', location.href).href;
+  const def = CB.norm(window.CB_SERVER || '');
+  return base + '?c=' + encodeURIComponent(code) + (srv && srv !== def ? '&s=' + encodeURIComponent(CB.host(srv)) : '');
+}
+function openQr() {
+  const u = joinUrl(st.code);
+  let img = '';
+  try { const q = qrcode(0, 'M'); q.addData(u); q.make(); img = `<img src="${q.createDataURL(8, 2)}" alt="학생 입장 QR 코드">`; } catch { img = ''; }
+  openOv(`<h3 id="ovt">학생 패드로 들어오기</h3><div class="qrbox">${img}<div style="display:grid;gap:10px"><p>방 코드</p><p class="qrcode">${esc(st.code)}</p><p class="url">${esc(u)}</p><p class="qe">QR을 찍거나 주소에 들어가 방 코드를 넣고 모둠을 고르면 됩니다.</p></div></div>`, true);
+}
+
+document.addEventListener('click', e => {
+  if (e.target === ov) { closeOv(); return; }
+  const t = e.target.closest('[data-act]'); if (!t || t.disabled) return;
+  const a = t.dataset.act, v = t.dataset.v, g = t.dataset.g === undefined ? undefined : +t.dataset.g;
+  switch (a) {
+    case 'close': closeOv(); return;
+    case 'flash': { const el = $('#g' + g); if (el) { el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); el.classList.remove('fl'); void el.offsetWidth; el.classList.add('fl'); } return; }
+    case 'mat': openPick(g); return;
+    case 'matall': openPick('all'); return;
+    case 'give': act('give', { g: pickT, i: +v }); closeOv(); return;
+    case 'givec': { const text = $('#c-text').value.trim(); if (!text) { $('#c-text').focus(); return; } act('give', { g: pickT, text, url: $('#c-url').value.trim() }); closeOv(); return; }
+    case 'big': { const f = files[g]; openOv(`<h3 id="ovt">${esc(st.g[g].n)} 결과물</h3>${f ? `<img class="bigimg" src="${esc(f.data)}" alt="${esc(st.g[g].n)} 결과물">` : '<p>사진을 불러오는 중이에요.</p>'}`, true); return; }
+    case 'qr': openQr(); return;
+    case 'setup': showSetup = true; err = ''; fillForm(); render(); return;
+    case 'sound': sound = !sound; CB.set('cb_sound', sound); if (sound) beep(); render(); return;
+    case 'full': { const d = document.documentElement; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else if (d.requestFullscreen) d.requestFullscreen().catch(() => {}); return; }
+    case 'end': endAsk = true; openOv(`<h3 id="ovt">수업을 끝낼까요?</h3><p>학생 패드 연결이 모두 끊어지고 이 수업의 기록이 서버에서 지워집니다.</p><button class="bb hot" data-act="endok">수업 끝내기</button>`); return;
+    case 'endok': act('close'); room = null; CB.set('cb_room', null); st = null; files = {}; showSetup = true; closeOv(); fillForm(); render(); return;
+    case 'reset': if (!confirmReset) { confirmReset = true; t.textContent = '한 번 더 누르면 초기화'; setTimeout(() => { confirmReset = false; draw(); }, 3000); return; } confirmReset = false; files = {}; act('reset'); return;
+    case 'mode': act('mode', { v }); return;
+    case 'ok': case 'no': case 'ping': act(a, { g }); return;
+    case 'run': case 'plus': case 'vote': case 'reveal': case 'next': act(a); return;
+  }
+});
+let confirmReset = false;
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !ov.hidden) closeOv(); });
+addEventListener('resize', () => draw());
+
+let sig = '';
+setInterval(() => {
+  if (!st) return;
+  const gt = $('#gtime'); if (gt) gt.textContent = fmt(st.dur - elS());
+  document.querySelectorAll('[data-rem]').forEach(el => { const g = st.g[+el.dataset.rem]; if (g) el.textContent = fmt(rem(g)); });
+  const s = st.g.map(statusOf).join();
+  if (s !== sig) { sig = s; draw(); }
+}, 500);
+
+fillForm();
+connect();
+render();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+# Netlify: site/ 를 배포하고, Vultr 설치 스크립트가 내려받을 서버 파일을 /server/ 로 함께 내보냄
+[build]
+  publish = "site"
+  command = "mkdir -p site/server && cp server/server.js server/package.json server/install.sh site/server/"
+
+[[headers]]
+  for = "/server/*"
+  [headers.values]
+    Content-Type = "text/plain; charset=utf-8"
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"

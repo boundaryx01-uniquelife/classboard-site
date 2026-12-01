@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>모둠 활동 보드 · 모둠 패드</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <p class="app">모둠 패드 <span class="conn" id="conn" data-on="false"><i></i><span>연결 중…</span></span></p>
+  <div class="tools"><button class="tb" id="leave" hidden>모둠 바꾸기</button></div>
+</header>
+<main class="padwrap">
+  <section class="tab" id="join" aria-labelledby="join-t">
+    <h1 id="join-t">수업에 들어가기</h1>
+    <p class="err" id="j-err" hidden></p>
+    <div class="fld" id="j-codebox"><label for="j-code" class="plab">방 코드 (칠판에 보이는 숫자 4개)</label><input type="text" id="j-code" class="codein" inputmode="numeric" maxlength="4" autocomplete="off" pattern="[0-9]*"></div>
+    <button class="big" id="j-go" style="background:var(--pur);color:var(--purink)">다음</button>
+    <div id="j-groups" hidden><p class="plab" style="margin-bottom:8px">우리 모둠을 고르세요</p><div class="gsel" id="j-gsel"></div></div>
+    <p class="muted" id="j-srv"></p>
+  </section>
+  <section class="tab" id="pad" hidden aria-label="모둠 패드"></section>
+  <p class="muted" style="margin-top:14px;text-align:center"><a href="board.html">선생님 전자칠판 화면</a></p>
+</main>
+<input type="file" id="pfile" class="vh" accept="image/*" tabindex="-1" aria-hidden="true">
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+{
+const { esc, fmt, COL } = CB;
+const $ = s => document.querySelector(s);
+const REPLIES = ['잘 되고 있어요', '조금 막혔어요', '거의 끝났어요'];
+const MODEL = { task: '모둠 과제', debate: '찬반 토론', quiz: '퀴즈 게임' };
+const params = new URLSearchParams(location.search);
+let srv = CB.server(), joined = CB.get('cb_join'), st = null, recv = 0, on = false, c = null, peekCode = null, err = '', draft = null, sending = false, lastKey = '';
+if (joined && joined.srv !== srv) joined = null;
+const pc = params.get('c');
+if (pc && (!joined || joined.code !== pc)) { joined = null; peekCode = pc; }
+
+const elS = () => st ? Math.floor((st.el + (st.run ? performance.now() - recv : 0)) / 1000) : 0;
+const rem = () => st.dur + st.me.x - elS();
+const send = o => c && c.send(o);
+const pad = (a, v) => send({ t: 'pad', a, v });
+
+function status(o) {
+  on = o;
+  const el = $('#conn'); el.dataset.on = o;
+  el.querySelector('span').textContent = !srv ? '서버 주소 없음' : o ? '연결됨' : '다시 연결하는 중…';
+}
+function connect() {
+  if (!srv) { status(false); err = '서버 주소가 없어요. 선생님이 보여 준 QR로 들어와 주세요.'; render(); return; }
+  c = CB.conn(srv, {
+    status, msg: onMsg,
+    hello: () => { if (joined) c.send({ t: 'join', code: joined.code, g: joined.g }); else if (peekCode) c.send({ t: 'peek', code: peekCode }); }
+  });
+}
+function onMsg(m) {
+  if (m.t === 'groups') {
+    peekCode = m.code; err = '';
+    $('#j-gsel').innerHTML = m.names.map((n, i) => `<button data-g="${i}"><i class="dot" style="--c:${COL[i % COL.length]}"></i>${esc(n)}</button>`).join('');
+    $('#j-groups').hidden = false;
+  } else if (m.t === 'state' && m.role === 'pad') {
+    st = m; recv = performance.now();
+    joined = { code: m.code, g: m.gi, srv }; CB.set('cb_join', joined);
+    if (sending && m.me.file) sending = false;
+  } else if (m.t === 'error') {
+    if (m.e === 'nocode') { err = '그 방 코드를 찾을 수 없어요. 칠판의 숫자를 다시 확인해 주세요.'; leave(false); }
+    else if (m.e === 'group') { err = '모둠 목록이 바뀌었어요. 다시 골라 주세요.'; const code = joined && joined.code; leave(false); if (code) { peekCode = code; send({ t: 'peek', code }); } }
+    else if (m.e === 'file') { sending = false; err = '사진이 너무 크거나 형식이 맞지 않아요.'; }
+    else if (m.e === 'room') { err = '수업 연결이 끊어졌어요. 방 코드를 다시 넣어 주세요.'; leave(false); }
+  } else if (m.t === 'closed') { err = '선생님이 수업을 끝냈어요.'; leave(false); }
+  draw();
+}
+function leave(clearCode) {
+  joined = null; st = null; CB.set('cb_join', null); lastKey = '';
+  $('#j-groups').hidden = true;
+  if (clearCode) $('#j-code').value = '';
+}
+
+function body() {
+  const g = st.me;
+  let h = `<div class="ph"><span><i class="dot" style="--c:${COL[st.gi % COL.length]}"></i><b>${esc(g.n)}</b></span><span>${MODEL[st.mode]}</span></div>`;
+  if (err) h += `<p class="err">${esc(err)}</p>`;
+  if (g.note) h += `<div class="tnote"><span>선생님: ${esc(g.note)}</span><button data-act="nt" aria-label="알림 닫기">닫기</button></div>`;
+  if (st.mode === 'task') {
+    const rq = g.req ? (g.req.t === 'time' ? `추가 ${g.req.m}분 요청` : '자료 요청') : '';
+    h += `<h2>${esc(st.task)}</h2><div class="ptime"><span>${st.run ? '남은 시간' : elS() === 0 ? '시작 전' : '잠시 멈춤'}</span><b data-prem>${fmt(rem())}</b></div>
+    <p class="plab">진행률</p><div class="seg">${[0, 25, 50, 75, 100].map(v => `<button data-act="prog" data-v="${v}" aria-pressed="${g.p === v}">${v}%</button>`).join('')}</div>
+    ${g.done != null ? `<button class="big ok" data-act="undone">완료함 · 취소하기</button>` : `<button class="big" data-act="done">끝났어요</button>`}
+    <label class="file" for="pfile">${sending ? '사진 보내는 중…' : '결과물 사진 선생님께 보내기'}</label>${g.file ? `<p class="muted">보냄: ${esc(g.file.n)}</p>` : ''}
+    ${g.done == null ? `<p class="plab">시간이 더 필요해요</p><div class="seg" style="--n:3">${[2, 3, 5].map(m => `<button data-act="more" data-v="${m}" aria-pressed="${!!(g.req && g.req.t === 'time' && g.req.m === m)}">+${m}분</button>`).join('')}</div>
+    <button class="wide" style="text-align:center" data-act="help">자료가 필요해요</button>` : ''}
+    ${g.req ? `<div class="pend"><span>선생님 화면에 표시됨 · ${rq}</span><button data-act="cancel">취소</button></div>` : ''}
+    ${g.ping === 'asked' ? `<div class="ping"><span>선생님이 진행 상황을 물어봤어요</span><div>${REPLIES.map(r => `<button data-act="reply" data-v="${r}">${r}</button>`).join('')}</div></div>` : ''}
+    <p class="plab">받은 자료</p>${g.mats.length ? `<ul>${g.mats.map(m => `<li>${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.title)}</a>` : esc(m.title)}</li>`).join('')}</ul>` : '<p class="muted">아직 없어요</p>'}`;
+  } else if (st.mode === 'debate') {
+    const val = draft != null ? draft : g.why;
+    h += `<h2>${esc(st.topic)}</h2><p class="plab">우리 모둠 입장</p><div class="seg" style="--n:2">${['찬성', '반대'].map(v => `<button data-act="stance" data-v="${v}" aria-pressed="${g.st === v}"${st.vote ? '' : ' disabled'}>${v}</button>`).join('')}</div>
+    <label class="plab" for="pwhy">근거 한 줄</label><textarea id="pwhy" rows="3" maxlength="80"${st.vote ? '' : ' disabled'}>${esc(val)}</textarea>
+    <button class="big" data-act="why"${st.vote ? '' : ' disabled'}>근거 보내기</button>
+    <p class="muted">${st.vote ? (g.why ? '칠판에 올라간 근거: ' + esc(g.why) : '입장을 고르고 근거를 보내면 칠판에 바로 보여요') : '선생님이 투표를 마감했어요'}</p>`;
+  } else {
+    const q = st.q;
+    h += `<h2>${esc(q.q)}</h2><div style="display:grid;gap:8px">${q.o.map((o, j) => `<button class="wide${g.ans === j ? ' sel' : ''}" data-act="ans" data-v="${j}"${g.ans != null || st.rev ? ' disabled' : ''}>${'ABCDE'[j]}. ${esc(o)}</button>`).join('')}</div>
+    <p class="muted">${st.rev ? (g.ans === q.a ? '정답! +10점' : g.ans == null ? '제출하지 않았어요' : '아쉬워요. 정답은 ' + 'ABCDE'[q.a]) : g.ans != null ? '제출 완료 · 정답 공개를 기다려요' : '한 번만 고를 수 있어요'}</p>
+    <p class="plab">우리 모둠 점수 ${g.sc}점</p>`;
+  }
+  return h;
+}
+function render() {
+  const inPad = !!(joined && st);
+  $('#join').hidden = inPad; $('#pad').hidden = !inPad; $('#leave').hidden = !inPad;
+  const e = $('#j-err'); e.hidden = !err; e.textContent = err;
+  $('#j-srv').textContent = srv ? '' : '서버 주소가 없어요. 선생님이 보여 준 QR로 들어와 주세요.';
+  if (!inPad) return;
+  const key = JSON.stringify([st.mode, st.run, st.dur, st.vote, st.qi, st.rev, st.q, st.me, st.task, st.topic, sending, err]);
+  if (key === lastKey) return;
+  lastKey = key;
+  const a = document.activeElement, keep = a && a.id === 'pwhy' ? [a.selectionStart, a.selectionEnd] : null;
+  $('#pad').innerHTML = body();
+  if (keep) { const t = $('#pwhy'); if (t && !t.disabled) { t.focus(); try { t.setSelectionRange(keep[0], keep[1]); } catch { /* 무시 */ } } }
+}
+const draw = CB.guard(render);
+
+function go() {
+  const code = $('#j-code').value.replace(/\D/g, '').slice(0, 4);
+  $('#j-code').value = code;
+  if (code.length !== 4) { err = '숫자 4개를 넣어 주세요.'; render(); return; }
+  err = ''; peekCode = code; send({ t: 'peek', code }); render();
+}
+$('#j-go').addEventListener('click', go);
+$('#j-code').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+$('#j-gsel').addEventListener('click', e => {
+  const b = e.target.closest('[data-g]'); if (!b || !peekCode) return;
+  joined = { code: peekCode, g: +b.dataset.g, srv }; err = '';
+  send({ t: 'join', code: peekCode, g: +b.dataset.g });
+});
+$('#leave').addEventListener('click', () => { const code = joined && joined.code; leave(false); err = ''; if (code) { $('#j-code').value = code; peekCode = code; send({ t: 'peek', code }); } render(); });
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('#pad [data-act]'); if (!t || t.disabled) return;
+  const a = t.dataset.act, v = t.dataset.v;
+  if (err) { err = ''; draw(); }
+  if (a === 'why') { const w = ($('#pwhy').value || '').trim(); if (!w) { $('#pwhy').focus(); return; } pad('why', w); draft = null; return; }
+  if (a === 'prog' || a === 'ans' || a === 'more') return pad(a, +v);
+  pad(a, v);
+});
+document.addEventListener('input', e => { if (e.target.id === 'pwhy') draft = e.target.value; });
+
+async function shrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; });
+    const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(img.naturalWidth * k)); cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    let q = .82, d;
+    do { d = cv.toDataURL('image/jpeg', q); q -= .15; } while (d.length > 850000 && q > .2);
+    return d;
+  } finally { URL.revokeObjectURL(url); }
+}
+$('#pfile').addEventListener('change', async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f || !st) return;
+  sending = true; draw();
+  try { const data = await shrink(f); if (!send({ t: 'pad', a: 'file', name: f.name, data })) { sending = false; err = '연결이 끊겨 보내지 못했어요.'; } }
+  catch { sending = false; err = '사진을 읽지 못했어요. 다른 사진으로 해 주세요.'; }
+  setTimeout(() => { if (sending) { sending = false; draw(); } }, 15000);
+  draw();
+});
+
+setInterval(() => {
+  if (!st) return;
+  const p = $('[data-prem]'); if (p) p.textContent = fmt(rem());
+}, 500);
+
+if (peekCode) $('#j-code').value = peekCode;
+connect();
+render();
+}
+</script>
+</body>
+</html>
