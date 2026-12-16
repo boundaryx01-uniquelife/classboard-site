@@ -43,20 +43,21 @@ function cleanCfg(c) {
   };
 }
 
-const blankG = n => ({ n, p: 0, done: null, x: 0, req: null, mats: [], ping: null, note: '', file: null, st: null, why: '', sw: 0, ans: null, sc: 0 });
+const PROG = [0, 25, 50, 75]; // 100%는 '끝났어요'(done)로만
+const blankG = n => ({ n, p: 0, done: null, x: 0, timeReq: null, helpReq: null, mats: [], ping: null, note: '', file: null, st: null, why: '', sw: 0, ans: null, sc: 0 });
 const elMs = r => r.clock.base + (r.clock.since ? Date.now() - r.clock.since : 0);
 const elS = r => Math.floor(elMs(r) / 1000);
 
 function newRoom(cfg) {
   let code;
   do { code = String(crypto.randomInt(1000, 10000)); } while (rooms.has(code));
-  const r = { code, key: crypto.randomBytes(18).toString('base64url'), touched: Date.now(), cfg, mode: 'task', clock: { base: 0, since: null }, dur: cfg.dur, vote: true, qi: 0, rev: false, g: cfg.groups.map(blankG), files: {}, socks: new Set() };
+  const r = { code, key: crypto.randomBytes(18).toString('base64url'), touched: Date.now(), cfg, mode: 'task', clock: { base: 0, since: null }, dur: cfg.dur, vote: true, qi: 0, rev: false, qend: false, g: cfg.groups.map(blankG), files: {}, socks: new Set() };
   rooms.set(code, r);
   return r;
 }
 
 function common(r) {
-  return { code: r.code, mode: r.mode, run: !!r.clock.since, el: elMs(r), dur: r.dur, vote: r.vote, qi: r.qi, qn: r.cfg.quiz.length, rev: r.rev, task: r.cfg.task, topic: r.cfg.topic };
+  return { code: r.code, mode: r.mode, run: !!r.clock.since, el: elMs(r), dur: r.dur, vote: r.vote, qi: r.qi, qn: r.cfg.quiz.length, rev: r.rev, qend: r.qend, task: r.cfg.task, topic: r.cfg.topic };
 }
 function teacherView(r) {
   const online = r.g.map(() => 0);
@@ -65,7 +66,9 @@ function teacherView(r) {
 }
 function padView(r, gi) {
   const q = r.cfg.quiz[r.qi];
-  return { t: 'state', role: 'pad', ...common(r), gi, groups: r.g.map(g => g.n), q: { q: q.q, o: q.o, a: r.rev ? q.a : null }, me: r.g[gi] };
+  const me = r.g[gi];
+  const rank = r.qend ? 1 + r.g.filter(x => x.sc > me.sc).length : null;
+  return { t: 'state', role: 'pad', ...common(r), gi, groups: r.g.map(g => g.n), q: { q: q.q, o: q.o, a: r.rev ? q.a : null }, me, rank };
 }
 const send = (ws, o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); };
 function broadcast(r) {
@@ -94,15 +97,17 @@ function keyOk(a, b) {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
+function reveal(r) { r.rev = true; const a = r.cfg.quiz[r.qi].a; for (const x of r.g) if (x.ans === a) x.sc += 10; }
+
 function teacherAct(r, m) {
   const gi = int(m.g, 0, r.g.length - 1, -1), g = r.g[gi], s = elS(r);
   switch (m.a) {
     case 'mode': if (MODES.includes(m.v)) r.mode = m.v; break;
     case 'run': if (r.clock.since) { r.clock.base += Date.now() - r.clock.since; r.clock.since = null; } else r.clock.since = Date.now(); break;
     case 'plus': r.dur = Math.min(r.dur + 60, 4 * 3600); break;
-    case 'reset': r.clock = { base: 0, since: null }; r.dur = r.cfg.dur; r.vote = true; r.rev = false; r.qi = 0; r.files = {}; r.g = r.cfg.groups.map(blankG); break;
-    case 'ok': if (g && g.req && g.req.t === 'time') { g.x += g.req.m * 60; g.note = `${g.req.m}분 더 쓸 수 있어요`; g.req = null; } break;
-    case 'no': if (g && g.req) { g.req = null; g.note = '지금 시간 안에 마무리해 봐요'; } break;
+    case 'reset': r.clock = { base: 0, since: null }; r.dur = r.cfg.dur; r.vote = true; r.rev = false; r.qi = 0; r.qend = false; r.files = {}; r.g = r.cfg.groups.map(blankG); break;
+    case 'ok': if (g && g.timeReq) { g.x += g.timeReq.m * 60; g.note = `${g.timeReq.m}분 더 쓸 수 있어요`; g.timeReq = null; } break;
+    case 'no': if (g && g.timeReq) { g.timeReq = null; g.note = '지금 시간 안에 마무리해 봐요'; } break;
     case 'ping': if (g && g.done == null) g.ping = 'asked'; break;
     case 'give': {
       let item = null;
@@ -110,12 +115,17 @@ function teacherAct(r, m) {
       else { const k = int(m.i, 0, 99, -1); if (r.cfg.mats[k]) item = { ...r.cfg.mats[k] }; }
       if (!item || !item.title) break;
       const targets = m.g === 'all' ? r.g : g ? [g] : [];
-      for (const x of targets) { x.mats = [...x.mats, item].slice(-30); x.note = '자료를 보냈어요: ' + item.title; if (x.req && x.req.t === 'help') x.req = null; }
+      for (const x of targets) { x.mats = [...x.mats, item].slice(-30); x.note = '자료를 보냈어요: ' + item.title; x.helpReq = null; }
       break;
     }
     case 'vote': r.vote = !r.vote; break;
-    case 'reveal': if (!r.rev) { r.rev = true; const a = r.cfg.quiz[r.qi].a; for (const x of r.g) if (x.ans === a) x.sc += 10; } break;
-    case 'next': r.qi = (r.qi + 1) % r.cfg.quiz.length; r.rev = false; for (const x of r.g) x.ans = null; break;
+    case 'reveal': if (!r.rev && !r.qend) reveal(r); break;
+    case 'next':
+      if (r.qend) return false;
+      if (r.qi >= r.cfg.quiz.length - 1) { if (!r.rev) reveal(r); r.qend = true; } // 마지막 문제 뒤 → 최종 순위
+      else { r.qi++; r.rev = false; for (const x of r.g) x.ans = null; }
+      break;
+    case 'qrestart': r.qi = 0; r.rev = false; r.qend = false; for (const x of r.g) { x.ans = null; x.sc = 0; } break;
     case 'cfg': {
       const c = cleanCfg(m.cfg);
       const started = r.clock.since || r.clock.base > 0;
@@ -138,12 +148,13 @@ function padAct(r, gi, m, ws) {
   const g = r.g[gi]; if (!g) return false;
   const s = elS(r);
   switch (m.a) {
-    case 'prog': g.p = int(m.v, 0, 100, g.p); if (g.p < 100) g.done = null; break;
-    case 'done': g.done = s; g.p = 100; g.req = null; break;
-    case 'undone': g.done = null; g.p = Math.min(g.p, 75); break;
-    case 'more': if (g.done == null) g.req = { t: 'time', m: int(m.v, 1, 10, 3), at: s }; break;
-    case 'help': g.req = { t: 'help', at: s }; break;
-    case 'cancel': g.req = null; break;
+    // 완료 상태에서는 진행률·요청 변경을 무시하고 'undone'(완료 취소)으로만 해제. 재전송돼도 결과가 같게(멱등) 처리.
+    case 'prog': { const v = Number(m.v); if (g.done != null || !PROG.includes(v)) return false; g.p = v; break; }
+    case 'done': if (g.done != null) return false; g.done = s; g.p = 100; g.timeReq = null; g.helpReq = null; break;
+    case 'undone': if (g.done == null) return false; g.done = null; g.p = 75; break;
+    case 'more': { if (g.done != null) return false; const mm = int(m.v, 1, 10, 3); if (!g.timeReq || g.timeReq.m !== mm) g.timeReq = { m: mm, at: s }; break; }
+    case 'help': if (g.done != null) return false; if (!g.helpReq) g.helpReq = { at: s }; break;
+    case 'cancel': if (m.v !== 'help') g.timeReq = null; if (m.v !== 'time') g.helpReq = null; break;
     case 'reply': if (g.ping === 'asked' && REPLIES.includes(m.v)) g.ping = m.v; break;
     case 'nt': g.note = ''; break;
     case 'stance': if (r.vote && (m.v === '찬성' || m.v === '반대')) { if (g.st && g.st !== m.v) g.sw++; g.st = m.v; } break;

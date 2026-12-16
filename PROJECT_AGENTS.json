@@ -1,0 +1,32 @@
+{
+  "project_id": "classboard-site",
+  "repository": "boundaryx01-uniquelife/classboard-site",
+  "purpose": "교실 전자칠판(board.html) + 모둠 패드(index.html) 실시간 수업 도구",
+  "agents": [
+    {
+      "name": "Claude",
+      "role": "시뮬레이션 문제 수정(전송 확인·재연결, 완료 규칙, 요청 분리, 시간 종료, 퀴즈 최종 순위, 큰 칠판 레이아웃) 및 로컬 다중 접속 시험",
+      "confidence": "confirmed",
+      "observedAt": "2026-12-16",
+      "searchHint": "classboard 모둠 활동 보드",
+      "evidence": "Claude Code 원격 세션에서 직접 수정·커밋"
+    }
+  ],
+  "deployments": [
+    {
+      "url": "https://classboard-site.netlify.app",
+      "environment": "production",
+      "observedAt": "2026-12-16",
+      "verification": "unverified",
+      "evidence": "CLAUDE.md 운영 환경 기재(이번 세션에서 접속 확인 안 함)"
+    },
+    {
+      "url": "https://classboard.167-179-66-200.sslip.io",
+      "environment": "production",
+      "observedAt": "2026-12-16",
+      "verification": "unverified",
+      "evidence": "CLAUDE.md 보드 서버 기재(WebSocket 백엔드, 이번 세션에서 접속 확인 안 함)"
+    }
+  ],
+  "handoff": "server/ 변경분은 Vultr에서 설치 명령을 다시 실행해야 반영됨(수업 시간 외)."
+}

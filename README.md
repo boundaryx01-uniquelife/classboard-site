@@ -14,7 +14,7 @@
 ## 배포
 
 1. **Netlify**: 이 저장소를 연결하면 `netlify.toml` 설정대로 자동 배포됩니다(빌드 명령이 `server/` 파일을 `/server/`로 함께 내보냄).
-2. **Vultr**: 전자칠판 화면 → 수업 준비 → "Vultr 설치 명령 보기"의 한 줄을 서버 콘솔에서 실행합니다.
+2. **Vultr**: 전자칠판 화면 → 수업 준비 → 서버 설정 → "Vultr 설치 명령 보기"의 한 줄을 서버 콘솔에서 실행합니다.
    - 80/443 포트를 Caddy·nginx·Apache가 쓰는 경우를 자동으로 구분하며, 기본 주소는 `classboard.<IP>.sslip.io` 입니다.
 3. 서버 코드(`server/server.js`)를 바꾼 뒤에는 Vultr에서 설치 명령을 다시 실행해야 반영됩니다. 화면(`site/`)만 바꾼 경우는 Git에 올리면 끝입니다.
 
@@ -22,5 +22,5 @@
 
 ```bash
 cd server && npm install && node server.js      # ws://localhost:8787
-cd site && python3 -m http.server 8080           # http://localhost:8080/board.html (서버 주소: localhost:8787)
+cd site && python3 -m http.server 8080           # http://localhost:8080/board.html?s=localhost:8787 (패드도 ?s=localhost:8787&c=방코드)
 ```

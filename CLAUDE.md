@@ -3,10 +3,10 @@
 교실 전자칠판(`board.html`) + 모둠 패드(`index.html`) 실시간 도구. 답변은 짧게 한국어로, **검증 안 된 건 "검증 안 됨"이라고 말한다.**
 
 ## 구성
-- `site/` 정적 화면: `board.html`(전자칠판), `index.html`(모둠 패드), `common.js`, `style.css`, `config.js`(`CB_SERVER`), `qrcode.js`(외부 라이브러리, 수정 금지).
+- `site/` 정적 화면: `board.html`(전자칠판), `index.html`(모둠 패드), `common.js`, `style.css`, `config.js`(`CB_SERVER`=기본 서버 `classboard.167-179-66-200.sslip.io`, 학생 QR에는 `s=` 없음), `qrcode.js`(외부 라이브러리, 수정 금지).
 - `server/` WebSocket 서버: `server.js`(ws 8.18.3), `install.sh`(Vultr 설치), `package.json`.
 - `netlify.toml`: publish=`site`, 빌드 명령이 `server/{server.js,package.json,install.sh}`를 `site/server/`로 복사(Vultr 설치 스크립트가 내려받음). 이 세 파일 목록을 바꾸면 빌드 명령도 같이 고칠 것.
-- 서버 프로토콜은 `server.js`가 기준(방 코드 4자리, 교사 key, 모드 task/debate/quiz, 방 최대 300·유휴 6시간 폐기, 사진 data URL 900,000자 제한).
+- 서버 프로토콜은 `server.js`가 기준(진행률은 0/25/50/75, 100%는 `done`으로만·완료 중 진행률 무시, 요청은 `timeReq`/`helpReq` 두 칸, 퀴즈 끝은 `qend`, 방 코드 4자리, 교사 key, 모드 task/debate/quiz, 방 최대 300·유휴 6시간 폐기, 사진 data URL 900,000자 제한).
 
 ## 운영 환경
 - 프런트: Netlify `classboard-site.netlify.app`, **main 푸시마다 자동 배포**.
@@ -16,7 +16,7 @@
 
 ## 배포 규칙 (반드시 지킬 것)
 - `site/`만 바뀜 → main 푸시로 끝.
-- `server/`가 바뀜 → **사용자가 Vultr에서 설치 명령을 다시 실행해야 반영된다. 푸시 후 보고에 반드시 이 사실을 알린다.** 설치 명령은 전자칠판 → 수업 준비 → "Vultr 설치 명령 보기". `install.sh` 변경은 nginx 설정을 건드릴 수 있으므로 특히 신중히(기존 사이트 영향 없는지 확인).
+- `server/`가 바뀜 → **사용자가 Vultr에서 설치 명령을 다시 실행해야 반영된다. 푸시 후 보고에 반드시 이 사실을 알린다.** 설치 명령은 전자칠판 → 수업 준비 → 서버 설정 → "Vultr 설치 명령 보기". `install.sh` 변경은 nginx 설정을 건드릴 수 있으므로 특히 신중히(기존 사이트 영향 없는지 확인).
 - 서버를 재시작하면 모든 수업 방이 사라진다(상태는 메모리). 수업 시간대 재설치는 피하라고 알린다.
 
 ## 원칙
@@ -27,7 +27,7 @@
 - 라이트/다크 모두 `light-dark()` 변수 사용(`style.css`). 하드코딩 색 추가 지양.
 
 ## 작업 방식
-1. 수정 후 로컬 시험: `cd server && npm install && node server.js`(ws://localhost:8787) + `cd site && python3 -m http.server 8080`, 서버 주소 `localhost:8787`.
+1. 수정 후 로컬 시험: `cd server && npm install && node server.js`(ws://localhost:8787) + `cd site && python3 -m http.server 8080`, 칠판·패드 모두 주소에 `?s=localhost:8787`(패드는 `&c=방코드`)을 붙여 연다(QR에는 s=가 없음).
 2. Playwright로 **다중 접속**(전자칠판 1 + 모둠 패드 2개 이상, 방 만들기→입장→진행률·완료·요청·사진·토론·퀴즈 등 바뀐 기능) 시험 후 결과 보고.
 3. 보고 뒤 main에 푸시. 시험하지 않은 부분은 "검증 안 됨"으로 명시. 표본이 작으면 작다고 말한다.
 4. 완료 로그 ≠ 성공. 실패는 조용히 넘기지 않는다.

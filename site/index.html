@@ -31,31 +31,86 @@
 <script src="common.js"></script>
 <script>
 {
-const { esc, fmt, COL } = CB;
+const { esc, fmt, left, COL } = CB;
 const $ = s => document.querySelector(s);
 const REPLIES = ['잘 되고 있어요', '조금 막혔어요', '거의 끝났어요'];
 const MODEL = { task: '모둠 과제', debate: '찬반 토론', quiz: '퀴즈 게임' };
 const params = new URLSearchParams(location.search);
-let srv = CB.server(), joined = CB.get('cb_join'), st = null, recv = 0, on = false, c = null, peekCode = null, err = '', draft = null, sending = false, lastKey = '';
+let srv = CB.server(), joined = CB.get('cb_join'), st = null, recv = 0, on = false, c = null, peekCode = null, err = '', draft = null, lastKey = '', pend = [], lastRe = 0;
 if (joined && joined.srv !== srv) joined = null;
 const pc = params.get('c');
 if (pc && (!joined || joined.code !== pc)) { joined = null; peekCode = pc; }
 
 const elS = () => st ? Math.floor((st.el + (st.run ? performance.now() - recv : 0)) / 1000) : 0;
 const rem = () => st.dur + st.me.x - elS();
-const send = o => c && c.send(o);
-const pad = (a, v) => send({ t: 'pad', a, v });
+const send = o => !!(c && c.send(o));
+
+// 전송 확인: 보낸 동작이 state에 반영될 때까지 '보내는 중'. 2초 안에 반영 없으면 재연결 후 재전송(최대 3번).
+// 같은 칸(slot)의 새 동작은 이전 것을 대신한다. 서버 처리는 같은 동작을 다시 받아도 결과가 같다.
+const SLOT = { prog: 'p', done: 'p', undone: 'p', more: 'time', help: 'help' };
+const LABEL = { prog: '진행률', done: '끝났어요', undone: '완료 취소', more: '시간 요청', help: '자료 요청', cancel: '요청 취소', reply: '응답', nt: '알림 닫기', stance: '입장', why: '근거', ans: '답', file: '사진' };
+function check(a, v) {
+  const qi = st.qi, f0 = st.me.file ? st.me.file.n + '@' + st.me.file.at : '';
+  return {
+    prog: (g) => g.p === v || g.done != null,
+    done: (g) => g.done != null,
+    undone: (g) => g.done == null,
+    more: (g) => (g.timeReq && g.timeReq.m === v) || g.done != null,
+    help: (g) => !!g.helpReq || g.done != null,
+    cancel: (g) => !g[v + 'Req'],
+    reply: (g) => g.ping !== 'asked',
+    nt: (g) => !g.note,
+    stance: (g, s) => g.st === v || !s.vote,
+    why: (g, s) => g.why === v || !s.vote,
+    ans: (g, s) => g.ans != null || s.rev || s.qi !== qi,
+    file: (g) => !!g.file && g.file.n + '@' + g.file.at !== f0,
+  }[a];
+}
+function pad(a, v, extra) {
+  if (!st) return;
+  const k = SLOT[a] || (a === 'cancel' ? v : a);
+  for (const p of pend.filter(p => p.k === k)) clearTimeout(p.tm);
+  pend = pend.filter(p => p.k !== k);
+  const p = { k, a, msg: Object.assign({ t: 'pad', a, v }, extra), ok: check(a, v), tries: 0, wait: a === 'file' ? 15000 : 2000 };
+  pend.push(p); fire(p); draw();
+}
+function fire(p) {
+  send(p.msg);
+  clearTimeout(p.tm); p.tm = setTimeout(() => late(p), p.wait);
+}
+function late(p) {
+  if (!pend.includes(p)) return;
+  if (++p.tries > 3) {
+    pend = pend.filter(x => x !== p);
+    err = `'${LABEL[p.a] || p.a}'을(를) 선생님 화면에 전하지 못했어요. 연결을 확인하고 다시 눌러 주세요.`;
+    draw(); return;
+  }
+  const now = performance.now();
+  if (now - lastRe < 1500 || !c) { p.tm = setTimeout(() => late(p), p.wait); return; }
+  lastRe = now; c.reconnect();  // hello에서 다시 입장한 뒤 남은 동작을 모두 재전송
+}
+function settle() {
+  if (!st) return;
+  const done = pend.filter(p => p.ok(st.me, st));
+  for (const p of done) clearTimeout(p.tm);
+  pend = pend.filter(p => !done.includes(p));
+}
+function clearPend() { for (const p of pend) clearTimeout(p.tm); pend = []; }
 
 function status(o) {
   on = o;
   const el = $('#conn'); el.dataset.on = o;
   el.querySelector('span').textContent = !srv ? '서버 주소 없음' : o ? '연결됨' : '다시 연결하는 중…';
+  draw();
 }
 function connect() {
   if (!srv) { status(false); err = '서버 주소가 없어요. 선생님이 보여 준 QR로 들어와 주세요.'; render(); return; }
   c = CB.conn(srv, {
     status, msg: onMsg,
-    hello: () => { if (joined) c.send({ t: 'join', code: joined.code, g: joined.g }); else if (peekCode) c.send({ t: 'peek', code: peekCode }); }
+    hello: () => {
+      if (joined) { c.send({ t: 'join', code: joined.code, g: joined.g }); for (const p of pend) fire(p); }
+      else if (peekCode) c.send({ t: 'peek', code: peekCode });
+    }
   });
 }
 function onMsg(m) {
@@ -64,48 +119,55 @@ function onMsg(m) {
     $('#j-gsel').innerHTML = m.names.map((n, i) => `<button data-g="${i}"><i class="dot" style="--c:${COL[i % COL.length]}"></i>${esc(n)}</button>`).join('');
     $('#j-groups').hidden = false;
   } else if (m.t === 'state' && m.role === 'pad') {
+    CB.normG(m.me);
     st = m; recv = performance.now();
     joined = { code: m.code, g: m.gi, srv }; CB.set('cb_join', joined);
-    if (sending && m.me.file) sending = false;
+    settle();
   } else if (m.t === 'error') {
     if (m.e === 'nocode') { err = '그 방 코드를 찾을 수 없어요. 칠판의 숫자를 다시 확인해 주세요.'; leave(false); }
     else if (m.e === 'group') { err = '모둠 목록이 바뀌었어요. 다시 골라 주세요.'; const code = joined && joined.code; leave(false); if (code) { peekCode = code; send({ t: 'peek', code }); } }
-    else if (m.e === 'file') { sending = false; err = '사진이 너무 크거나 형식이 맞지 않아요.'; }
+    else if (m.e === 'file') { const f = pend.find(p => p.a === 'file'); if (f) { clearTimeout(f.tm); pend = pend.filter(p => p !== f); } err = '사진이 너무 크거나 형식이 맞지 않아요.'; }
     else if (m.e === 'room') { err = '수업 연결이 끊어졌어요. 방 코드를 다시 넣어 주세요.'; leave(false); }
   } else if (m.t === 'closed') { err = '선생님이 수업을 끝냈어요.'; leave(false); }
   draw();
 }
 function leave(clearCode) {
-  joined = null; st = null; CB.set('cb_join', null); lastKey = '';
+  joined = null; st = null; CB.set('cb_join', null); lastKey = ''; clearPend();
   $('#j-groups').hidden = true;
   if (clearCode) $('#j-code').value = '';
 }
 
 function body() {
-  const g = st.me;
+  const g = st.me, off = on ? '' : ' disabled', sending = pend.some(p => p.a === 'file');
+  const busy = pend.filter(p => p.a !== 'file').map(p => LABEL[p.a] || p.a);
   let h = `<div class="ph"><span><i class="dot" style="--c:${COL[st.gi % COL.length]}"></i><b>${esc(g.n)}</b></span><span>${MODEL[st.mode]}</span></div>`;
+  if (!on) h += `<p class="offnote" role="status">연결이 끊겼어요. 다시 연결하는 중이에요… 연결되면 버튼을 다시 누를 수 있어요.</p>`;
+  else if (busy.length) h += `<p class="sendnote" role="status">보내는 중… (${esc(busy.join(', '))})</p>`;
   if (err) h += `<p class="err">${esc(err)}</p>`;
-  if (g.note) h += `<div class="tnote"><span>선생님: ${esc(g.note)}</span><button data-act="nt" aria-label="알림 닫기">닫기</button></div>`;
+  if (g.note) h += `<div class="tnote"><span>선생님: ${esc(g.note)}</span><button data-act="nt" aria-label="알림 닫기"${off}>닫기</button></div>`;
   if (st.mode === 'task') {
-    const rq = g.req ? (g.req.t === 'time' ? `추가 ${g.req.m}분 요청` : '자료 요청') : '';
-    h += `<h2>${esc(st.task)}</h2><div class="ptime"><span>${st.run ? '남은 시간' : elS() === 0 ? '시작 전' : '잠시 멈춤'}</span><b data-prem>${fmt(rem())}</b></div>
-    <p class="plab">진행률</p><div class="seg">${[0, 25, 50, 75, 100].map(v => `<button data-act="prog" data-v="${v}" aria-pressed="${g.p === v}">${v}%</button>`).join('')}</div>
-    ${g.done != null ? `<button class="big ok" data-act="undone">완료함 · 취소하기</button>` : `<button class="big" data-act="done">끝났어요</button>`}
-    <label class="file" for="pfile">${sending ? '사진 보내는 중…' : '결과물 사진 선생님께 보내기'}</label>${g.file ? `<p class="muted">보냄: ${esc(g.file.n)}</p>` : ''}
-    ${g.done == null ? `<p class="plab">시간이 더 필요해요</p><div class="seg" style="--n:3">${[2, 3, 5].map(m => `<button data-act="more" data-v="${m}" aria-pressed="${!!(g.req && g.req.t === 'time' && g.req.m === m)}">+${m}분</button>`).join('')}</div>
-    <button class="wide" style="text-align:center" data-act="help">자료가 필요해요</button>` : ''}
-    ${g.req ? `<div class="pend"><span>선생님 화면에 표시됨 · ${rq}</span><button data-act="cancel">취소</button></div>` : ''}
-    ${g.ping === 'asked' ? `<div class="ping"><span>선생님이 진행 상황을 물어봤어요</span><div>${REPLIES.map(r => `<button data-act="reply" data-v="${r}">${r}</button>`).join('')}</div></div>` : ''}
+    const r = rem(), done = g.done != null;
+    h += `<h2>${esc(st.task)}</h2><div class="ptime" data-over="${r <= 0}"><span data-plab>${r <= 0 ? '시간 종료' : st.run ? '남은 시간' : elS() === 0 ? '시작 전' : '잠시 멈춤'}</span><b data-prem>${left(r)}</b></div>
+    <p class="plab">진행률${done ? ' · 완료(100%)' : ''}</p><div class="seg" style="--n:4">${[0, 25, 50, 75].map(v => `<button data-act="prog" data-v="${v}" aria-pressed="${!done && g.p === v}"${done ? ' disabled' : off}>${v}%</button>`).join('')}</div>
+    ${done ? `<p class="donemsg">✓ 완료했어요 (100%)</p><button class="big ok" data-act="undone"${off}>완료 취소</button>` : `<button class="big" data-act="done"${off}>끝났어요 (100%)</button>`}
+    <label class="file" for="pfile"${on && !sending ? '' : ' aria-disabled="true"'}>${sending ? '사진 보내는 중…' : '결과물 사진 선생님께 보내기'}</label>${g.file ? `<p class="muted">보냄: ${esc(g.file.n)}</p>` : ''}
+    ${done ? '' : `<p class="plab">시간이 더 필요해요</p><div class="seg" style="--n:3">${[2, 3, 5].map(m => `<button data-act="more" data-v="${m}" aria-pressed="${!!(g.timeReq && g.timeReq.m === m)}"${off}>+${m}분</button>`).join('')}</div>
+    <button class="wide" style="text-align:center" data-act="help" aria-pressed="${!!g.helpReq}"${off}>자료가 필요해요</button>`}
+    ${g.timeReq ? `<div class="pend"><span>선생님 화면에 표시됨 · 추가 ${g.timeReq.m}분 요청</span><button data-act="cancel" data-v="time"${off}>취소</button></div>` : ''}
+    ${g.helpReq ? `<div class="pend"><span>선생님 화면에 표시됨 · 자료 요청</span><button data-act="cancel" data-v="help"${off}>취소</button></div>` : ''}
+    ${g.ping === 'asked' ? `<div class="ping"><span>선생님이 진행 상황을 물어봤어요</span><div>${REPLIES.map(r => `<button data-act="reply" data-v="${r}"${off}>${r}</button>`).join('')}</div></div>` : ''}
     <p class="plab">받은 자료</p>${g.mats.length ? `<ul>${g.mats.map(m => `<li>${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.title)}</a>` : esc(m.title)}</li>`).join('')}</ul>` : '<p class="muted">아직 없어요</p>'}`;
   } else if (st.mode === 'debate') {
-    const val = draft != null ? draft : g.why;
-    h += `<h2>${esc(st.topic)}</h2><p class="plab">우리 모둠 입장</p><div class="seg" style="--n:2">${['찬성', '반대'].map(v => `<button data-act="stance" data-v="${v}" aria-pressed="${g.st === v}"${st.vote ? '' : ' disabled'}>${v}</button>`).join('')}</div>
+    const val = draft != null ? draft : g.why, dis = st.vote ? off : ' disabled';
+    h += `<h2>${esc(st.topic)}</h2><p class="plab">우리 모둠 입장</p><div class="seg" style="--n:2">${['찬성', '반대'].map(v => `<button data-act="stance" data-v="${v}" aria-pressed="${g.st === v}"${dis}>${v}</button>`).join('')}</div>
     <label class="plab" for="pwhy">근거 한 줄</label><textarea id="pwhy" rows="3" maxlength="80"${st.vote ? '' : ' disabled'}>${esc(val)}</textarea>
-    <button class="big" data-act="why"${st.vote ? '' : ' disabled'}>근거 보내기</button>
+    <button class="big" data-act="why"${dis}>근거 보내기</button>
     <p class="muted">${st.vote ? (g.why ? '칠판에 올라간 근거: ' + esc(g.why) : '입장을 고르고 근거를 보내면 칠판에 바로 보여요') : '선생님이 투표를 마감했어요'}</p>`;
+  } else if (st.qend) {
+    h += `<h2>퀴즈 끝! 최종 순위</h2><p class="qfinal"><b>${st.rank}등</b><span>${st.groups.length}모둠 중 · ${g.sc}점</span></p><p class="muted">칠판에서 전체 순위를 확인해요.</p>`;
   } else {
     const q = st.q;
-    h += `<h2>${esc(q.q)}</h2><div style="display:grid;gap:8px">${q.o.map((o, j) => `<button class="wide${g.ans === j ? ' sel' : ''}" data-act="ans" data-v="${j}"${g.ans != null || st.rev ? ' disabled' : ''}>${'ABCDE'[j]}. ${esc(o)}</button>`).join('')}</div>
+    h += `<p class="plab">문제 ${st.qi + 1} / ${st.qn}</p><h2>${esc(q.q)}</h2><div style="display:grid;gap:8px">${q.o.map((o, j) => `<button class="wide${g.ans === j ? ' sel' : ''}" data-act="ans" data-v="${j}"${g.ans != null || st.rev ? ' disabled' : off}>${'ABCDE'[j]}. ${esc(o)}</button>`).join('')}</div>
     <p class="muted">${st.rev ? (g.ans === q.a ? '정답! +10점' : g.ans == null ? '제출하지 않았어요' : '아쉬워요. 정답은 ' + 'ABCDE'[q.a]) : g.ans != null ? '제출 완료 · 정답 공개를 기다려요' : '한 번만 고를 수 있어요'}</p>
     <p class="plab">우리 모둠 점수 ${g.sc}점</p>`;
   }
@@ -117,7 +179,7 @@ function render() {
   const e = $('#j-err'); e.hidden = !err; e.textContent = err;
   $('#j-srv').textContent = srv ? '' : '서버 주소가 없어요. 선생님이 보여 준 QR로 들어와 주세요.';
   if (!inPad) return;
-  const key = JSON.stringify([st.mode, st.run, st.dur, st.vote, st.qi, st.rev, st.q, st.me, st.task, st.topic, sending, err]);
+  const key = JSON.stringify([st.mode, st.run, st.dur, st.vote, st.qi, st.rev, st.qend, st.rank, st.q, st.me, st.task, st.topic, pend.map(p => p.k + p.a), on, rem() <= 0, err]);
   if (key === lastKey) return;
   lastKey = key;
   const a = document.activeElement, keep = a && a.id === 'pwhy' ? [a.selectionStart, a.selectionEnd] : null;
@@ -142,10 +204,10 @@ $('#j-gsel').addEventListener('click', e => {
 $('#leave').addEventListener('click', () => { const code = joined && joined.code; leave(false); err = ''; if (code) { $('#j-code').value = code; peekCode = code; send({ t: 'peek', code }); } render(); });
 
 document.addEventListener('click', e => {
-  const t = e.target.closest('#pad [data-act]'); if (!t || t.disabled) return;
+  const t = e.target.closest('#pad [data-act]'); if (!t || t.disabled || !on) return;
   const a = t.dataset.act, v = t.dataset.v;
   if (err) { err = ''; draw(); }
-  if (a === 'why') { const w = ($('#pwhy').value || '').trim(); if (!w) { $('#pwhy').focus(); return; } pad('why', w); draft = null; return; }
+  if (a === 'why') { const w = ($('#pwhy').value || '').trim().slice(0, 80); if (!w) { $('#pwhy').focus(); return; } pad('why', w); draft = null; return; }
   if (a === 'prog' || a === 'ans' || a === 'more') return pad(a, +v);
   pad(a, v);
 });
@@ -167,17 +229,20 @@ async function shrink(file) {
 $('#pfile').addEventListener('change', async e => {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
   if (!f || !st) return;
-  sending = true; draw();
-  try { const data = await shrink(f); if (!send({ t: 'pad', a: 'file', name: f.name, data })) { sending = false; err = '연결이 끊겨 보내지 못했어요.'; } }
-  catch { sending = false; err = '사진을 읽지 못했어요. 다른 사진으로 해 주세요.'; }
-  setTimeout(() => { if (sending) { sending = false; draw(); } }, 15000);
+  err = '';
+  try { const data = await shrink(f); pad('file', undefined, { name: f.name, data }); }
+  catch { err = '사진을 읽지 못했어요. 다른 사진으로 해 주세요.'; }
   draw();
 });
 
 setInterval(() => {
   if (!st) return;
-  const p = $('[data-prem]'); if (p) p.textContent = fmt(rem());
+  const p = $('[data-prem]'); if (p) p.textContent = left(rem());
+  const over = rem() <= 0; if (over !== wasOver) { wasOver = over; draw(); }
 }, 500);
+let wasOver = false;
+// 끊긴 동안·사진 보내는 중에는 사진 고르기 막기
+$('#pfile').addEventListener('click', e => { if (!on || pend.some(p => p.a === 'file')) e.preventDefault(); });
 
 if (peekCode) $('#j-code').value = peekCode;
 connect();
